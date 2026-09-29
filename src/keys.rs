@@ -120,7 +120,12 @@ fn expand_user(path: &Path) -> PathBuf {
         return path.to_path_buf();
     };
 
-    match std::env::var_os("HOME") {
+    let env_name = if cfg!(unix) {
+        "HOME"
+    } else {
+        "USERPROFILE"
+    };
+    match std::env::var_os(env_name) {
         Some(home) => PathBuf::from(home).join(rest),
         None => path.to_path_buf(),
     }
