@@ -1,31 +1,31 @@
-//! The X25519 path, using HPKE (RFC 9180) base mode.
+//! The ML-KEM path, using HPKE (RFC 9180) base mode.
 //!
-//! Suite: DHKEM(X25519, HKDF-SHA256) / HKDF-SHA256 / AES-256-GCM, `info = b"cryptor"`,
-//! no AAD. Output is `enc(32) ‖ ciphertext ‖ tag(16)`.
+//! Suite: ML-KEM-768 / HKDF-SHA256 / AES-256-GCM, empty `info`, no AAD.
+//! Output is `enc(1088) ‖ ciphertext ‖ tag(16)`.
 
 use std::path::Path;
 
 use hpke::aead::AesGcm256;
 use hpke::kdf::HkdfSha256;
-use hpke::kem::X25519HkdfSha256;
+use hpke::kem::MlKem768;
 use hpke::{
     Deserializable as _, Kem as _, OpModeR, OpModeS, Serializable as _, single_shot_open,
     single_shot_seal,
 };
 use zeroize::Zeroizing;
 
-use crate::keys::{self, PrivateKeyDer, PublicKeyDer, X25519_KEY_BYTES};
+use crate::keys::{self, MLKEM_PUBLIC_KEY_BYTES, MLKEM_SEED_BYTES, PrivateKeyDer, PublicKeyDer};
 use crate::{Result, codec};
 
-type Kem = X25519HkdfSha256;
+type Kem = MlKem768;
 type PublicKey = <Kem as hpke::Kem>::PublicKey;
 type PrivateKey = <Kem as hpke::Kem>::PrivateKey;
 type EncappedKey = <Kem as hpke::Kem>::EncappedKey;
 
-const INFO: &[u8] = b"cryptor";
+const INFO: &[u8] = b"";
 
 /// Length of the HPKE encapsulated key placed at the start of the ciphertext.
-pub const ENC_BYTES: usize = X25519_KEY_BYTES;
+pub const ENC_BYTES: usize = 1088;
 
 pub fn encrypt(plaintext: &[u8], key_path: &Path) -> Result<Vec<u8>> {
     let public_key = load_public_key(key_path)?;
@@ -36,7 +36,7 @@ pub(crate) fn encrypt_from_der(plaintext: &[u8], der: PublicKeyDer) -> Result<Ve
     seal(plaintext, public_from_der(der)?)
 }
 
-fn seal(plaintext: &[u8], public_key: [u8; X25519_KEY_BYTES]) -> Result<Vec<u8>> {
+fn seal(plaintext: &[u8], public_key: [u8; MLKEM_PUBLIC_KEY_BYTES]) -> Result<Vec<u8>> {
     let public_key = PublicKey::from_bytes(&public_key)?;
 
     let compressed = codec::zlib_compress(plaintext);
@@ -53,13 +53,13 @@ fn seal(plaintext: &[u8], public_key: [u8; X25519_KEY_BYTES]) -> Result<Vec<u8>>
     Ok(payload)
 }
 
-fn load_public_key(key_path: &Path) -> Result<[u8; X25519_KEY_BYTES]> {
+fn load_public_key(key_path: &Path) -> Result<[u8; MLKEM_PUBLIC_KEY_BYTES]> {
     public_from_der(keys::load_public_key(key_path)?)
 }
 
-fn public_from_der(der: PublicKeyDer) -> Result<[u8; X25519_KEY_BYTES]> {
+fn public_from_der(der: PublicKeyDer) -> Result<[u8; MLKEM_PUBLIC_KEY_BYTES]> {
     match der {
-        PublicKeyDer::Spki(der) => keys::x25519_public_from_spki(&der),
+        PublicKeyDer::Spki(der) => keys::mlkem_public_from_spki(&der),
         PublicKeyDer::Pkcs1Rsa(_) => Err("the key file holds an RSA public key; use --rsa".into()),
     }
 }
@@ -86,7 +86,7 @@ fn split_payload(payload: &[u8]) -> Result<(&[u8], &[u8])> {
 fn open(
     enc: &[u8],
     ciphertext: &[u8],
-    secret: Zeroizing<[u8; X25519_KEY_BYTES]>,
+    secret: Zeroizing<[u8; MLKEM_SEED_BYTES]>,
 ) -> Result<Vec<u8>> {
     let secret = PrivateKey::from_bytes(&*secret)?;
     let enc = EncappedKey::from_bytes(enc)?;
@@ -105,14 +105,16 @@ fn open(
 fn load_private_key(
     key_path: &Path,
     passphrase: Option<&str>,
-) -> Result<Zeroizing<[u8; X25519_KEY_BYTES]>> {
+) -> Result<Zeroizing<[u8; MLKEM_SEED_BYTES]>> {
     secret_from_der(keys::load_private_key(key_path, passphrase)?)
 }
 
-fn secret_from_der(der: PrivateKeyDer) -> Result<Zeroizing<[u8; X25519_KEY_BYTES]>> {
+fn secret_from_der(der: PrivateKeyDer) -> Result<Zeroizing<[u8; MLKEM_SEED_BYTES]>> {
     match der {
-        PrivateKeyDer::Pkcs8(der) => keys::x25519_secret_from_pkcs8(&der),
-        PrivateKeyDer::Pkcs1Rsa(_) => Err("the key file holds an RSA private key; use --rsa".into()),
+        PrivateKeyDer::Pkcs8(der) => keys::mlkem_secret_from_pkcs8(&der),
+        PrivateKeyDer::Pkcs1Rsa(_) => {
+            Err("the key file holds an RSA private key; use --rsa".into())
+        }
     }
 }
 
@@ -120,12 +122,12 @@ fn secret_from_der(der: PrivateKeyDer) -> Result<Zeroizing<[u8; X25519_KEY_BYTES
 pub fn generate(passphrase: &str) -> Result<(Zeroizing<String>, String)> {
     let (secret, public) = Kem::gen_keypair();
 
-    let mut secret_bytes = Zeroizing::new([0u8; X25519_KEY_BYTES]);
+    let mut secret_bytes = Zeroizing::new([0u8; MLKEM_SEED_BYTES]);
     secret_bytes.copy_from_slice(&secret.to_bytes());
-    let public_bytes: [u8; X25519_KEY_BYTES] = public.to_bytes().into();
+    let public_bytes: [u8; MLKEM_PUBLIC_KEY_BYTES] = public.to_bytes().into();
 
-    let pkcs8 = keys::x25519_secret_to_pkcs8(&secret_bytes)?;
-    let spki = keys::x25519_public_to_spki(&public_bytes)?;
+    let pkcs8 = keys::mlkem_secret_to_pkcs8(&secret_bytes)?;
+    let spki = keys::mlkem_public_to_spki(&public_bytes)?;
 
     Ok((
         keys::private_key_pem(&pkcs8, passphrase)?,

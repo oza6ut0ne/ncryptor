@@ -4,9 +4,9 @@
 pub mod cli;
 pub mod codec;
 pub mod keys;
+pub mod mlkem;
 pub mod rsa_hybrid;
 pub mod symmetric;
-pub mod x25519;
 
 use std::path::Path;
 
@@ -15,7 +15,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Algorithm {
-    X25519,
+    MlKem,
     Rsa,
 }
 
@@ -28,7 +28,7 @@ pub fn encrypt(
     binary: bool,
 ) -> Result<Vec<u8>> {
     let payload = match algorithm {
-        Algorithm::X25519 => x25519::encrypt(plaintext, key_path)?,
+        Algorithm::MlKem => mlkem::encrypt(plaintext, key_path)?,
         Algorithm::Rsa => rsa_hybrid::encrypt(plaintext, key_path)?,
     };
 
@@ -54,17 +54,17 @@ pub fn decrypt(
     };
 
     match algorithm {
-        Algorithm::X25519 => x25519::decrypt(&payload, key_path, passphrase),
+        Algorithm::MlKem => mlkem::decrypt(&payload, key_path, passphrase),
         Algorithm::Rsa => rsa_hybrid::decrypt(&payload, key_path, passphrase),
     }
 }
 
-/// Encrypts plaintext, detecting whether the key is RSA or X25519 from the
+/// Encrypts plaintext, detecting whether the key is RSA or ML-KEM from the
 /// key file itself rather than requiring the caller to know in advance.
 pub fn encrypt_auto(plaintext: &[u8], key_path: &Path, binary: bool) -> Result<Vec<u8>> {
     let der = keys::load_public_key(key_path)?;
     let payload = match keys::public_key_algorithm(&der)? {
-        Algorithm::X25519 => x25519::encrypt_from_der(plaintext, der)?,
+        Algorithm::MlKem => mlkem::encrypt_from_der(plaintext, der)?,
         Algorithm::Rsa => rsa_hybrid::encrypt_from_der(plaintext, der)?,
     };
 
@@ -75,7 +75,7 @@ pub fn encrypt_auto(plaintext: &[u8], key_path: &Path, binary: bool) -> Result<V
     })
 }
 
-/// Decrypts ciphertext, detecting whether the key is RSA or X25519 from the
+/// Decrypts ciphertext, detecting whether the key is RSA or ML-KEM from the
 /// key file itself rather than requiring the caller to know in advance. The
 /// key is loaded exactly once, so a passphrase is prompted for at most once.
 pub fn decrypt_auto(
@@ -92,7 +92,7 @@ pub fn decrypt_auto(
 
     let der = keys::load_private_key(key_path, passphrase)?;
     match keys::private_key_algorithm(&der)? {
-        Algorithm::X25519 => x25519::decrypt_from_der(&payload, der),
+        Algorithm::MlKem => mlkem::decrypt_from_der(&payload, der),
         Algorithm::Rsa => rsa_hybrid::decrypt_from_der(&payload, der),
     }
 }
@@ -174,7 +174,7 @@ fn write_keypair(
     passphrase: &str,
 ) -> Result<()> {
     let (private_pem, public_pem) = match algorithm {
-        Algorithm::X25519 => x25519::generate(passphrase)?,
+        Algorithm::MlKem => mlkem::generate(passphrase)?,
         Algorithm::Rsa => rsa_hybrid::generate(rsa_bits, passphrase)?,
     };
 

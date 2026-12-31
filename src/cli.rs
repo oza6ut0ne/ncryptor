@@ -24,7 +24,7 @@ pub struct Cli {
     pub generate_keys: bool,
 
     #[arg(short, long)]
-    pub x25519: bool,
+    pub mlkem: bool,
 
     #[arg(short, long)]
     pub rsa: bool,

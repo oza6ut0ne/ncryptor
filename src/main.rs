@@ -20,8 +20,12 @@ fn run() -> Result<()> {
     let args = Cli::parse();
     let rsa = args.rsa || keys::rsa_from_env();
     let symmetric = args.symmetric || keys::symmetric_from_env();
-    let x25519 = args.x25519 || keys::x25519_from_env();
-    let algorithm = if rsa { Algorithm::Rsa } else { Algorithm::X25519 };
+    let mlkem = args.mlkem || keys::mlkem_from_env();
+    let algorithm = if rsa {
+        Algorithm::Rsa
+    } else {
+        Algorithm::MlKem
+    };
 
     if args.generate_keys {
         let path = args
@@ -50,7 +54,7 @@ fn run() -> Result<()> {
 
     let input = read_input(args.input.as_deref())?;
 
-    // Aside from `--symmetric`, neither `--rsa`/`--x25519`/the env vars are
+    // Aside from `--symmetric`, neither `--rsa`/`--mlkem`/the env vars are
     // consulted here: the algorithm is always detected from the key file
     // itself.
     let output = if should_encrypt {
@@ -63,11 +67,9 @@ fn run() -> Result<()> {
         }
     } else {
         // Only sniff the `SYM-` marker when the algorithm wasn't pinned
-        // explicitly; `--x25519` (like `--rsa`) opts out of the guess.
+        // explicitly; `--mlkem` (like `--rsa`) opts out of the guess.
         let use_symmetric = symmetric
-            || (!rsa
-                && !x25519
-                && ncryptor::looks_symmetric(&input, args.binary).unwrap_or(false));
+            || (!rsa && !mlkem && ncryptor::looks_symmetric(&input, args.binary).unwrap_or(false));
         if use_symmetric {
             let passphrase = keys::passphrase(args.passphrase())?;
             ncryptor::decrypt_symmetric(&input, &passphrase, args.binary)?

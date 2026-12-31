@@ -58,17 +58,17 @@ fn roundtrip(algorithm: Algorithm, private: &Path, passphrase: Option<&str>) {
 }
 
 #[test]
-fn x25519_roundtrip() {
+fn mlkem_roundtrip() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "");
-    roundtrip(Algorithm::X25519, &key, None);
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "");
+    roundtrip(Algorithm::MlKem, &key, None);
 }
 
 #[test]
-fn x25519_roundtrip_with_passphrase() {
+fn mlkem_roundtrip_with_passphrase() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "s3cret");
-    roundtrip(Algorithm::X25519, &key, Some("s3cret"));
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "s3cret");
+    roundtrip(Algorithm::MlKem, &key, Some("s3cret"));
 }
 
 #[test]
@@ -111,16 +111,16 @@ fn rsa_pkcs8_with_passphrase_fully_auto_roundtrip() {
 }
 
 #[test]
-fn x25519_fully_auto_roundtrip() {
+fn mlkem_fully_auto_roundtrip() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "");
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "");
     roundtrip_fully_auto(&key, None);
 }
 
 #[test]
-fn x25519_with_passphrase_fully_auto_roundtrip() {
+fn mlkem_with_passphrase_fully_auto_roundtrip() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "s3cret");
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "s3cret");
     roundtrip_fully_auto(&key, Some("s3cret"));
 }
 
@@ -141,7 +141,7 @@ fn rsa_openssh_format_with_passphrase_fully_auto_roundtrip() {
 #[test]
 fn auto_decrypt_wrong_passphrase_is_rejected() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "s3cret");
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "s3cret");
     let encrypted = ncryptor::encrypt_auto(b"hello", &public_of(&key), true).unwrap();
     assert!(ncryptor::decrypt_auto(&encrypted, &key, Some("wrong"), true).is_err());
 }
@@ -149,11 +149,11 @@ fn auto_decrypt_wrong_passphrase_is_rejected() {
 #[test]
 fn base64_output_matches_encodebytes_layout() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "");
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "");
 
     let encrypted = ncryptor::encrypt(
         &vec![b'z'; 10_000],
-        Algorithm::X25519,
+        Algorithm::MlKem,
         &public_of(&key),
         false,
     )
@@ -174,7 +174,7 @@ fn base64_output_matches_encodebytes_layout() {
     // Decryption still works with newlines and whitespace mixed in.
     let messy = text.replace('\n', "\r\n \t");
     let decrypted =
-        ncryptor::decrypt(messy.as_bytes(), Algorithm::X25519, &key, None, false).unwrap();
+        ncryptor::decrypt(messy.as_bytes(), Algorithm::MlKem, &key, None, false).unwrap();
     assert_eq!(decrypted, vec![b'z'; 10_000]);
 }
 
@@ -186,15 +186,15 @@ fn empty_input_encodes_to_empty_base64() {
 #[test]
 fn tampered_messages_are_rejected() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "");
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "");
     let public = public_of(&key);
-    let encrypted = ncryptor::encrypt(b"top secret", Algorithm::X25519, &public, true).unwrap();
+    let encrypted = ncryptor::encrypt(b"top secret", Algorithm::MlKem, &public, true).unwrap();
 
     let mut flipped_tag = encrypted.clone();
     *flipped_tag.last_mut().unwrap() ^= 1;
     let mut flipped_enc = encrypted.clone();
     flipped_enc[0] ^= 1;
-    let truncated = encrypted[..x25519_enc_bytes() - 1].to_vec();
+    let truncated = encrypted[..mlkem_enc_bytes() - 1].to_vec();
 
     for (name, broken) in [
         ("flipped tag", flipped_tag),
@@ -202,23 +202,23 @@ fn tampered_messages_are_rejected() {
         ("truncated", truncated),
     ] {
         assert!(
-            ncryptor::decrypt(&broken, Algorithm::X25519, &key, None, true).is_err(),
+            ncryptor::decrypt(&broken, Algorithm::MlKem, &key, None, true).is_err(),
             "{name} should not decrypt"
         );
     }
 }
 
-fn x25519_enc_bytes() -> usize {
-    ncryptor::x25519::ENC_BYTES
+fn mlkem_enc_bytes() -> usize {
+    ncryptor::mlkem::ENC_BYTES
 }
 
 #[test]
 fn wrong_passphrase_is_rejected() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "s3cret");
-    let encrypted = ncryptor::encrypt(b"hello", Algorithm::X25519, &public_of(&key), true).unwrap();
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "s3cret");
+    let encrypted = ncryptor::encrypt(b"hello", Algorithm::MlKem, &public_of(&key), true).unwrap();
 
-    assert!(ncryptor::decrypt(&encrypted, Algorithm::X25519, &key, Some("wrong"), true).is_err());
+    assert!(ncryptor::decrypt(&encrypted, Algorithm::MlKem, &key, Some("wrong"), true).is_err());
 }
 
 /// Tests that read `NCRYPTOR_PASSPHRASE` / `CRYPTOR_PASSPHRASE` /
@@ -323,7 +323,7 @@ fn rsa_bits_below_the_minimum_are_rejected() {
 fn a_missing_key_file_is_reported_with_its_path() {
     let dir = TempDir::new().unwrap();
     let missing = dir.path().join("nope.pub");
-    let error = ncryptor::encrypt(b"hi", Algorithm::X25519, &missing, false).unwrap_err();
+    let error = ncryptor::encrypt(b"hi", Algorithm::MlKem, &missing, false).unwrap_err();
     assert!(
         error.to_string().contains("nope.pub"),
         "error should name the file: {error}"
@@ -333,7 +333,7 @@ fn a_missing_key_file_is_reported_with_its_path() {
 #[test]
 fn using_an_rsa_key_without_the_rsa_flag_is_reported() {
     let key = shared_rsa_key();
-    let error = ncryptor::encrypt(b"hi", Algorithm::X25519, &public_of(key), false).unwrap_err();
+    let error = ncryptor::encrypt(b"hi", Algorithm::MlKem, &public_of(key), false).unwrap_err();
     assert!(
         error.to_string().contains("--rsa"),
         "unexpected error: {error}"
@@ -341,9 +341,9 @@ fn using_an_rsa_key_without_the_rsa_flag_is_reported() {
 }
 
 #[test]
-fn x25519_key_files_use_the_expected_encoding() {
+fn mlkem_key_files_use_the_expected_encoding() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "");
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "");
     let public = public_of(&key);
 
     let private_pem = std::fs::read_to_string(&key).unwrap();
@@ -354,23 +354,25 @@ fn x25519_key_files_use_the_expected_encoding() {
     assert!(public_pem.starts_with("-----BEGIN PUBLIC KEY-----\n"));
     assert!(public_pem.ends_with("-----END PUBLIC KEY-----"));
 
-    // Fixed header (RFC 8410, OID 1.3.101.110).
+    // Fixed headers (RFC 9935, OID 2.16.840.1.101.3.4.4.2):
+    // the private key is the 64-byte seed.
     let private_der = pem_body(&private_pem);
-    assert_eq!(private_der.len(), 48);
+    assert_eq!(private_der.len(), 86);
     assert_eq!(
-        &private_der[..16],
+        &private_der[..22],
         &[
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x04, 0x22,
-            0x04, 0x20
+            0x30, 0x54, 0x02, 0x01, 0x00, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65,
+            0x03, 0x04, 0x04, 0x02, 0x04, 0x42, 0x80, 0x40
         ]
     );
 
     let public_der = pem_body(&public_pem);
-    assert_eq!(public_der.len(), 44);
+    assert_eq!(public_der.len(), 1206);
     assert_eq!(
-        &public_der[..12],
+        &public_der[..22],
         &[
-            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x6e, 0x03, 0x21, 0x00
+            0x30, 0x82, 0x04, 0xb2, 0x30, 0x0b, 0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03,
+            0x04, 0x04, 0x02, 0x03, 0x82, 0x04, 0xa1, 0x00
         ]
     );
 
@@ -393,7 +395,7 @@ fn x25519_key_files_use_the_expected_encoding() {
 #[test]
 fn passphrase_protected_keys_are_pkcs8_encrypted() {
     let dir = TempDir::new().unwrap();
-    let key = make_keypair(dir.path(), "cryptor", Algorithm::X25519, "s3cret");
+    let key = make_keypair(dir.path(), "cryptor", Algorithm::MlKem, "s3cret");
     let pem = std::fs::read_to_string(&key).unwrap();
     assert!(
         pem.starts_with("-----BEGIN ENCRYPTED PRIVATE KEY-----\n"),
@@ -453,11 +455,7 @@ fn openssh_rsa_keypair(dir: &Path, passphrase: Option<&str>) -> PathBuf {
         private_key.to_openssh(LineEnding::LF).unwrap().as_bytes(),
     )
     .unwrap();
-    std::fs::write(
-        &public_path,
-        private_key.public_key().to_openssh().unwrap(),
-    )
-    .unwrap();
+    std::fs::write(&public_path, private_key.public_key().to_openssh().unwrap()).unwrap();
     private_path
 }
 
@@ -479,8 +477,7 @@ fn rsa_openssh_format_roundtrip_with_passphrase() {
 fn rsa_openssh_format_wrong_passphrase_is_rejected() {
     let dir = TempDir::new().unwrap();
     let key = openssh_rsa_keypair(dir.path(), Some("s3cret"));
-    let encrypted =
-        ncryptor::encrypt(b"hello", Algorithm::Rsa, &public_of(&key), true).unwrap();
+    let encrypted = ncryptor::encrypt(b"hello", Algorithm::Rsa, &public_of(&key), true).unwrap();
     assert!(ncryptor::decrypt(&encrypted, Algorithm::Rsa, &key, Some("wrong"), true).is_err());
 }
 
@@ -513,4 +510,27 @@ fn pem_body(pem: &str) -> Vec<u8> {
     base64::engine::general_purpose::STANDARD
         .decode(body)
         .unwrap()
+}
+
+/// The files under `tests/fixtures` were generated by `cryptor.py`, to check
+/// that its keys and messages stay readable. The keys are for tests only.
+#[test]
+fn messages_and_keys_from_cryptor_py_are_readable() {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let expected = std::fs::read(fixtures.join("message.txt")).unwrap();
+
+    for (key, message, passphrase, binary) in [
+        ("plain", "plain.enc", None, false),
+        (
+            "protected",
+            "protected.bin",
+            Some("fixture-passphrase"),
+            true,
+        ),
+    ] {
+        let encrypted = std::fs::read(fixtures.join(message)).unwrap();
+        let decrypted =
+            ncryptor::decrypt_auto(&encrypted, &fixtures.join(key), passphrase, binary).unwrap();
+        assert_eq!(decrypted, expected, "{message}");
+    }
 }

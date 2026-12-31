@@ -9,9 +9,9 @@ use std::path::{Component, Path, PathBuf};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use pkcs8::der::asn1::{BitStringRef, OctetString, OctetStringRef};
+use pkcs8::der::Encode as _;
+use pkcs8::der::asn1::{BitStringRef, OctetStringRef};
 use pkcs8::der::oid::ObjectIdentifier;
-use pkcs8::der::{Decode as _, Encode as _};
 use pkcs8::pkcs5::pbes2::{EncryptionScheme, Kdf, Parameters, Pbkdf2Params, Pbkdf2Prf};
 use pkcs8::spki::{AlgorithmIdentifierRef, SubjectPublicKeyInfoRef};
 use pkcs8::{EncryptedPrivateKeyInfoRef, PrivateKeyInfoRef};
@@ -21,14 +21,21 @@ use zeroize::Zeroizing;
 
 use crate::Result;
 
-/// The RFC 8410 X25519 algorithm identifier.
-pub const X25519_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.3.101.110");
+/// The RFC 9935 ML-KEM-768 algorithm identifier.
+pub const MLKEM_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("2.16.840.1.101.3.4.4.2");
 
 /// The PKCS#1 `rsaEncryption` algorithm identifier.
 pub const RSA_OID: ObjectIdentifier = ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1");
 
-/// Length in bytes of an X25519 private or public key.
-pub const X25519_KEY_BYTES: usize = 32;
+/// Length in bytes of an ML-KEM private key seed.
+pub const MLKEM_SEED_BYTES: usize = 64;
+
+/// Length in bytes of an ML-KEM-768 public key.
+pub const MLKEM_PUBLIC_KEY_BYTES: usize = 1184;
+
+/// The DER header of the `seed [0]` form of an ML-KEM private key: the
+/// context-specific tag 0 and the seed length.
+const MLKEM_SEED_HEADER: [u8; 2] = [0x80, MLKEM_SEED_BYTES as u8];
 
 /// PBES2 parameters.
 const PBKDF2_ITERATION_COUNT: u32 = 131_072;
@@ -43,8 +50,8 @@ const PASSPHRASE_ENV_VARS: [&str; 2] = ["NCRYPTOR_PASSPHRASE", "CRYPTOR_PASSPHRA
 const RSA_ENV_VARS: [&str; 2] = ["NCRYPTOR_RSA", "CRYPTOR_RSA"];
 /// Prefer `NCRYPTOR_SYMMETRIC`, falling back to `CRYPTOR_SYMMETRIC`.
 const SYMMETRIC_ENV_VARS: [&str; 2] = ["NCRYPTOR_SYMMETRIC", "CRYPTOR_SYMMETRIC"];
-/// Prefer `NCRYPTOR_X25519`, falling back to `CRYPTOR_X25519`.
-const X25519_ENV_VARS: [&str; 2] = ["NCRYPTOR_X25519", "CRYPTOR_X25519"];
+/// Prefer `NCRYPTOR_MLKEM`, falling back to `CRYPTOR_MLKEM`.
+const MLKEM_ENV_VARS: [&str; 2] = ["NCRYPTOR_MLKEM", "CRYPTOR_MLKEM"];
 
 const PEM_PRIVATE_KEY: &str = "PRIVATE KEY";
 const PEM_ENCRYPTED_PRIVATE_KEY: &str = "ENCRYPTED PRIVATE KEY";
@@ -120,11 +127,7 @@ fn expand_user(path: &Path) -> PathBuf {
         return path.to_path_buf();
     };
 
-    let env_name = if cfg!(unix) {
-        "HOME"
-    } else {
-        "USERPROFILE"
-    };
+    let env_name = if cfg!(unix) { "HOME" } else { "USERPROFILE" };
     match std::env::var_os(env_name) {
         Some(home) => PathBuf::from(home).join(rest),
         None => path.to_path_buf(),
@@ -168,11 +171,11 @@ pub fn symmetric_from_env() -> bool {
         .any(|value| is_truthy(&value))
 }
 
-/// Reports whether `NCRYPTOR_X25519` or `CRYPTOR_X25519` is set to a truthy
-/// value, used as the default for `--x25519` when the flag itself is not
+/// Reports whether `NCRYPTOR_MLKEM` or `CRYPTOR_MLKEM` is set to a truthy
+/// value, used as the default for `--mlkem` when the flag itself is not
 /// given.
-pub fn x25519_from_env() -> bool {
-    X25519_ENV_VARS
+pub fn mlkem_from_env() -> bool {
+    MLKEM_ENV_VARS
         .iter()
         .filter_map(|var| std::env::var(var).ok())
         .any(|value| is_truthy(&value))
@@ -350,33 +353,35 @@ fn openssh_public_key_to_pkcs1(line: &str, path: &Path) -> Result<PublicKeyDer> 
     Ok(PublicKeyDer::Pkcs1Rsa(der.as_bytes().to_vec()))
 }
 
-/// Extracts the 32-byte X25519 private key from a PKCS#8 `PrivateKeyInfo`.
-pub fn x25519_secret_from_pkcs8(der: &[u8]) -> Result<Zeroizing<[u8; X25519_KEY_BYTES]>> {
+/// Extracts the 64-byte ML-KEM seed from a PKCS#8 `PrivateKeyInfo`. Only the
+/// `seed` form of the private key is supported.
+pub fn mlkem_secret_from_pkcs8(der: &[u8]) -> Result<Zeroizing<[u8; MLKEM_SEED_BYTES]>> {
     let info = PrivateKeyInfoRef::try_from(der)?;
-    check_algorithm(info.algorithm.oid, X25519_OID)?;
+    check_algorithm(info.algorithm.oid, MLKEM_OID)?;
 
-    // RFC 8410's CurvePrivateKey is an OCTET STRING nested inside another.
-    let curve_private_key = OctetString::from_der(info.private_key.as_bytes())?;
-    let mut secret = Zeroizing::new([0u8; X25519_KEY_BYTES]);
-    if curve_private_key.as_bytes().len() != X25519_KEY_BYTES {
-        return Err("X25519 private key has an unexpected length".into());
-    }
-    secret.copy_from_slice(curve_private_key.as_bytes());
+    let seed = info
+        .private_key
+        .as_bytes()
+        .strip_prefix(&MLKEM_SEED_HEADER)
+        .filter(|seed| seed.len() == MLKEM_SEED_BYTES)
+        .ok_or("the ML-KEM private key is not in the 64-byte seed format")?;
+    let mut secret = Zeroizing::new([0u8; MLKEM_SEED_BYTES]);
+    secret.copy_from_slice(seed);
     Ok(secret)
 }
 
-/// Extracts the 32-byte X25519 public key from a `SubjectPublicKeyInfo`.
-pub fn x25519_public_from_spki(der: &[u8]) -> Result<[u8; X25519_KEY_BYTES]> {
+/// Extracts the ML-KEM-768 public key from a `SubjectPublicKeyInfo`.
+pub fn mlkem_public_from_spki(der: &[u8]) -> Result<[u8; MLKEM_PUBLIC_KEY_BYTES]> {
     let info = SubjectPublicKeyInfoRef::try_from(der)?;
-    check_algorithm(info.algorithm.oid, X25519_OID)?;
+    check_algorithm(info.algorithm.oid, MLKEM_OID)?;
 
     let bytes = info
         .subject_public_key
         .as_bytes()
-        .ok_or("X25519 public key is not octet-aligned")?;
+        .ok_or("ML-KEM public key is not octet-aligned")?;
     bytes
         .try_into()
-        .map_err(|_| "X25519 public key has an unexpected length".into())
+        .map_err(|_| "ML-KEM public key has an unexpected length".into())
 }
 
 pub fn spki_algorithm(der: &[u8]) -> Result<ObjectIdentifier> {
@@ -394,33 +399,33 @@ pub fn check_algorithm(found: ObjectIdentifier, expected: ObjectIdentifier) -> R
         return Ok(());
     }
     Err(match (found, expected) {
-        (RSA_OID, X25519_OID) => "the key file holds an RSA key; use --rsa".into(),
-        (X25519_OID, RSA_OID) => "the key file holds an X25519 key; drop --rsa".into(),
+        (RSA_OID, MLKEM_OID) => "the key file holds an RSA key; use --rsa".into(),
+        (MLKEM_OID, RSA_OID) => "the key file holds an ML-KEM key; drop --rsa".into(),
         _ => format!("unexpected key algorithm {found}").into(),
     })
 }
 
 /// Determines the algorithm of an already-loaded private key, so callers can
-/// pick RSA or X25519 without being told in advance.
+/// pick RSA or ML-KEM without being told in advance.
 pub fn private_key_algorithm(der: &PrivateKeyDer) -> Result<crate::Algorithm> {
     match der {
         PrivateKeyDer::Pkcs1Rsa(_) => Ok(crate::Algorithm::Rsa),
         PrivateKeyDer::Pkcs8(inner) => match pkcs8_algorithm(inner)? {
             RSA_OID => Ok(crate::Algorithm::Rsa),
-            X25519_OID => Ok(crate::Algorithm::X25519),
+            MLKEM_OID => Ok(crate::Algorithm::MlKem),
             other => Err(format!("unexpected key algorithm {other}").into()),
         },
     }
 }
 
 /// Determines the algorithm of an already-loaded public key, so callers can
-/// pick RSA or X25519 without being told in advance.
+/// pick RSA or ML-KEM without being told in advance.
 pub fn public_key_algorithm(der: &PublicKeyDer) -> Result<crate::Algorithm> {
     match der {
         PublicKeyDer::Pkcs1Rsa(_) => Ok(crate::Algorithm::Rsa),
         PublicKeyDer::Spki(inner) => match spki_algorithm(inner)? {
             RSA_OID => Ok(crate::Algorithm::Rsa),
-            X25519_OID => Ok(crate::Algorithm::X25519),
+            MLKEM_OID => Ok(crate::Algorithm::MlKem),
             other => Err(format!("unexpected key algorithm {other}").into()),
         },
     }
@@ -428,25 +433,29 @@ pub fn public_key_algorithm(der: &PublicKeyDer) -> Result<crate::Algorithm> {
 
 // --------------------------------------------------------------- Writing
 
-/// Assembles an X25519 private key into PKCS#8 DER.
-pub fn x25519_secret_to_pkcs8(secret: &[u8; X25519_KEY_BYTES]) -> Result<Zeroizing<Vec<u8>>> {
-    let curve_private_key = Zeroizing::new(OctetStringRef::new(secret)?.to_der()?);
+/// Assembles an ML-KEM seed into PKCS#8 DER.
+pub fn mlkem_secret_to_pkcs8(secret: &[u8; MLKEM_SEED_BYTES]) -> Result<Zeroizing<Vec<u8>>> {
+    let mut private_key = Zeroizing::new([0u8; MLKEM_SEED_HEADER.len() + MLKEM_SEED_BYTES]);
+    let (header, seed) = private_key.split_at_mut(MLKEM_SEED_HEADER.len());
+    header.copy_from_slice(&MLKEM_SEED_HEADER);
+    seed.copy_from_slice(secret);
+
     let info = PrivateKeyInfoRef {
         algorithm: AlgorithmIdentifierRef {
-            oid: X25519_OID,
+            oid: MLKEM_OID,
             parameters: None,
         },
-        private_key: OctetStringRef::new(&curve_private_key)?,
+        private_key: OctetStringRef::new(private_key.as_slice())?,
         public_key: None,
     };
     Ok(Zeroizing::new(info.to_der()?))
 }
 
-/// Assembles an X25519 public key into `SubjectPublicKeyInfo` DER.
-pub fn x25519_public_to_spki(public: &[u8; X25519_KEY_BYTES]) -> Result<Vec<u8>> {
+/// Assembles an ML-KEM-768 public key into `SubjectPublicKeyInfo` DER.
+pub fn mlkem_public_to_spki(public: &[u8; MLKEM_PUBLIC_KEY_BYTES]) -> Result<Vec<u8>> {
     let info = SubjectPublicKeyInfoRef {
         algorithm: AlgorithmIdentifierRef {
-            oid: X25519_OID,
+            oid: MLKEM_OID,
             parameters: None,
         },
         subject_public_key: BitStringRef::from_bytes(public)?,
